@@ -382,18 +382,19 @@ function parseImportBuffer(
         }
 
         const dateStr = trn.rawDate || trn.date.toISOString().split('T')[0];
-        const occKey = `${dateStr}_${amount}_${trn.originalDescription}`;
+        const instSuffix = trn.installmentNumber ? `_inst${trn.installmentNumber}` : '';
+        const occKey = `${dateStr}_${amount}_${trn.originalDescription}${instSuffix}`;
         const occIndex = (occurrences.get(occKey) || 0) + 1;
         occurrences.set(occKey, occIndex);
 
         const importHash = crypto
           .createHash('sha256')
-          .update(`${account.id}_${dateStr}_${amount}_${trn.originalDescription}_${trn.cardNumber || ''}_#${occIndex}`)
+          .update(`${account.id}_${dateStr}_${amount}_${trn.originalDescription}_${trn.cardNumber || ''}${instSuffix}_#${occIndex}`)
           .digest('hex');
 
         const legacyHash = crypto
           .createHash('sha256')
-          .update(`${account.id}_${dateStr}_${amount}_${trn.originalDescription}_${trn.cardNumber || ''}`)
+          .update(`${account.id}_${dateStr}_${amount}_${trn.originalDescription}_${trn.cardNumber || ''}${instSuffix}`)
           .digest('hex');
 
         const catSuggestion = type === TransactionType.TRANSFER ? null : resolveCategory(trn.originalDescription, amount);
@@ -1413,7 +1414,13 @@ export async function importRoutes(app: FastifyInstance) {
 
     const buffer = await data.toBuffer();
     const fileName = data.filename.toLowerCase();
-    const accountId = (data.fields.accountId as any)?.value as string;
+    const accountId =
+      ((data.fields.accountId as any)?.value as string) ||
+      ((request.query as any)?.accountId as string);
+    const consolidateRodolphoRaw =
+      (data.fields.consolidateRodolpho as any)?.value ??
+      (request.query as any)?.consolidateRodolpho;
+    const consolidateRodolpho = String(consolidateRodolphoRaw) === 'true';
 
     if (!accountId) {
       return reply.status(400).send({ error: 'Conta de destino não informada' });
@@ -1585,6 +1592,21 @@ export async function importRoutes(app: FastifyInstance) {
         let skipped = 0;
 
         const occurrences = new Map<string, number>();
+        const consumedTxIds = new Set<string>();
+
+        const existingCardTxs = await prisma.transaction.findMany({
+          where: { accountId: account.id },
+          select: {
+            id: true,
+            date: true,
+            competenceDate: true,
+            installmentNumber: true,
+            amount: true,
+            description: true,
+            originalDescription: true,
+            importHash: true,
+          },
+        });
 
         for (let i = 0; i < nubankParsed.transactions.length; i++) {
           const trn = nubankParsed.transactions[i];
@@ -1652,14 +1674,50 @@ export async function importRoutes(app: FastifyInstance) {
             .update(`${account.id}_${trn.rawDate}_${trn.amount}_${trn.description}_#${occIndex}`)
             .digest('hex');
 
-          const existing = await prisma.transaction.findFirst({
-            where: {
-              accountId: account.id,
-              OR: [{ importHash: occHash }, { importHash: legacyHash }],
-            },
-          });
+          let existing = existingCardTxs.find(
+            (t) => !consumedTxIds.has(t.id) && (t.importHash === occHash || t.importHash === legacyHash)
+          );
+
+          // Fallback inteligente: evita duplicar lançamentos manuais/Organizze (sem importHash ou descrição editada)
+          // na mesma data, mesmo valor exato e descrição compatível (1-para-1 para suportar compras legítimas iguais no mesmo dia)
+          if (!existing) {
+            const trnDateStr = trn.date.toISOString().split('T')[0];
+            const trnCompYm = competenceDate ? competenceDate.toISOString().slice(0, 7) : null;
+            const trnPrefix = normalizeText(trn.description).slice(0, 8);
+            existing = existingCardTxs.find((t) => {
+              if (consumedTxIds.has(t.id)) return false;
+              const tDateStr = t.date.toISOString().split('T')[0];
+              if (tDateStr !== trnDateStr) return false;
+              if (Math.abs(Number(t.amount) - amount) >= 0.01) return false;
+              const tCompYm = t.competenceDate ? t.competenceDate.toISOString().slice(0, 7) : null;
+              if (trnCompYm && tCompYm && trnCompYm !== tCompYm) return false;
+              if (trn.installmentNumber && t.installmentNumber && trn.installmentNumber !== t.installmentNumber) {
+                return false;
+              }
+              const tNorm = normalizeText(t.originalDescription || t.description);
+              const tPrefix = tNorm.slice(0, 8);
+              return (
+                tNorm.includes(trnPrefix) ||
+                normalizeText(trn.description).includes(tPrefix) ||
+                computeDescriptionSimilarity(trn.description, t.originalDescription || t.description).score >= 0.4
+              );
+            });
+
+            // Se encontrou um lançamento anterior sem hash, grava o importHash nele para travar futuras importações
+            if (existing && !existing.importHash) {
+              await prisma.transaction.update({
+                where: { id: existing.id },
+                data: {
+                  importHash: occHash,
+                  originalDescription: existing.originalDescription || trn.description,
+                },
+              });
+              existing.importHash = occHash;
+            }
+          }
 
           if (existing) {
+            consumedTxIds.add(existing.id);
             skipped++;
             continue;
           }
@@ -1724,9 +1782,103 @@ export async function importRoutes(app: FastifyInstance) {
         }
 
         const occurrences = new Map<string, number>();
+        const consumedTxIds = new Set<string>();
 
-        for (let i = 0; i < itauCardParsed.transactions.length; i++) {
-          const trn = itauCardParsed.transactions[i];
+        const existingCardTxs = await prisma.transaction.findMany({
+          where: { accountId: account.id },
+          select: {
+            id: true,
+            date: true,
+            competenceDate: true,
+            installmentNumber: true,
+            amount: true,
+            type: true,
+            description: true,
+            originalDescription: true,
+            importHash: true,
+          },
+        });
+
+        // Consolidar compras do cartão adicional Rodolpho B Silva (****2189) em 1 lançamento "Gastos Rodolpho" (Desp Rodo)
+        let rodolphoSummary: { total: number; count: number; updated: boolean } | null = null;
+        let itemsToProcess = itauCardParsed.transactions;
+
+        if (consolidateRodolpho) {
+          const isRodolphoItem = (t: (typeof itauCardParsed.transactions)[number]) =>
+            !t.isPayment &&
+            (Boolean(t.holderName && t.holderName.toLowerCase().includes('rodolpho')) ||
+              Boolean(t.cardNumber && t.cardNumber.includes('2189')));
+
+          const rodolphoItems = itauCardParsed.transactions.filter(isRodolphoItem);
+          itemsToProcess = itauCardParsed.transactions.filter((t) => !isRodolphoItem(t));
+
+          if (rodolphoItems.length > 0) {
+            const rodolphoTotal = Number(
+              rodolphoItems.reduce((acc, t) => acc + t.amount, 0).toFixed(2)
+            );
+
+            if (rodolphoTotal !== 0) {
+              const refComp = invoiceCompetence || new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1, 12, 0, 0));
+              const compYear = refComp.getUTCFullYear();
+              const compMonth = refComp.getUTCMonth(); // 0-indexed
+              const lastDayOfCompMonth = new Date(Date.UTC(compYear, compMonth + 1, 0)).getUTCDate();
+              const targetDay = Math.min(30, lastDayOfCompMonth);
+              const consolidatedDate = new Date(Date.UTC(compYear, compMonth, targetDay, 12, 0, 0));
+              const compStart = new Date(Date.UTC(compYear, compMonth, 1, 0, 0, 0));
+              const compEnd = new Date(Date.UTC(compYear, compMonth + 1, 0, 23, 59, 59, 999));
+
+              const despRodoCatId = categoryMap.get('desp rodo') || null;
+              const notesText = rodolphoItems
+                .map((r) => `${r.rawDate} ${r.description}: R$ ${r.amount.toFixed(2).replace('.', ',')}`)
+                .join(' | ');
+
+              const existingRodolpho = existingCardTxs.find((t) => {
+                if (!t.description.toLowerCase().includes('gastos rodolpho')) return false;
+                const refD = t.competenceDate || t.date;
+                return refD >= compStart && refD <= compEnd;
+              });
+
+              const signedRodolphoAmt = -rodolphoTotal;
+
+              if (existingRodolpho) {
+                await prisma.transaction.update({
+                  where: { id: existingRodolpho.id },
+                  data: {
+                    amount: signedRodolphoAmt,
+                    date: consolidatedDate,
+                    competenceDate: invoiceCompetence,
+                    categoryId: despRodoCatId || undefined,
+                    notes: `Consolidado automático (${rodolphoItems.length} compras): ${notesText}`,
+                  },
+                });
+                rodolphoSummary = { total: rodolphoTotal, count: rodolphoItems.length, updated: true };
+              } else {
+                await prisma.transaction.create({
+                  data: {
+                    workspaceId,
+                    accountId: account.id,
+                    type: TransactionType.EXPENSE,
+                    status: TransactionStatus.CLEARED,
+                    source: TransactionSource.EXCEL_IMPORT,
+                    amount: signedRodolphoAmt,
+                    date: consolidatedDate,
+                    competenceDate: invoiceCompetence,
+                    description: 'Gastos Rodolpho',
+                    originalDescription: 'Gastos Rodolpho (Consolidado Adicional)',
+                    categoryId: despRodoCatId,
+                    notes: `Consolidado automático (${rodolphoItems.length} compras): ${notesText}`,
+                    createdById: userId,
+                  },
+                });
+                inserted++;
+                rodolphoSummary = { total: rodolphoTotal, count: rodolphoItems.length, updated: false };
+              }
+            }
+          }
+        }
+
+        for (let i = 0; i < itemsToProcess.length; i++) {
+          const trn = itemsToProcess[i];
           // Regra de sinal do cartão de crédito:
           // Compra na fatura é um débito/despesa (sinal negativo no 10mangos)
           // Pagamento de fatura/crédito reduz a dívida (sinal positivo no 10mangos)
@@ -1736,6 +1888,19 @@ export async function importRoutes(app: FastifyInstance) {
           if (trn.isPayment) {
             type = TransactionType.TRANSFER;
             amount = Math.abs(trn.amount); // Pagamento de boleto entra como crédito na fatura
+
+            // Evita duplicar Pagamento Boleto se já existir transferência de pagamento de fatura equivalente no cartão
+            const trnTs = trn.date.getTime();
+            const hasTransferPayment = existingCardTxs.some(
+              (t) =>
+                t.type === TransactionType.TRANSFER &&
+                Math.abs(Number(t.amount) - amount) < 0.01 &&
+                Math.abs(t.date.getTime() - trnTs) <= 5 * 86400 * 1000
+            );
+            if (hasTransferPayment) {
+              skipped++;
+              continue;
+            }
           } else {
             type = TransactionType.EXPENSE;
             amount = -Math.abs(trn.amount); // Compras entram como débito
@@ -1797,28 +1962,62 @@ export async function importRoutes(app: FastifyInstance) {
           }
 
           const dateStr = trn.rawDate || trn.date.toISOString().split('T')[0];
-          const occKey = `${dateStr}_${amount}_${trn.originalDescription}`;
+          const instSuffix = trn.installmentNumber ? `_inst${trn.installmentNumber}` : '';
+          const occKey = `${dateStr}_${amount}_${trn.originalDescription}${instSuffix}`;
           const occIndex = (occurrences.get(occKey) || 0) + 1;
           occurrences.set(occKey, occIndex);
 
           const importHash = crypto
             .createHash('sha256')
-            .update(`${account.id}_${dateStr}_${amount}_${trn.originalDescription}_${trn.cardNumber || ''}_#${occIndex}`)
+            .update(`${account.id}_${dateStr}_${amount}_${trn.originalDescription}_${trn.cardNumber || ''}${instSuffix}_#${occIndex}`)
             .digest('hex');
 
           const legacyHash = crypto
             .createHash('sha256')
-            .update(`${account.id}_${dateStr}_${amount}_${trn.originalDescription}_${trn.cardNumber || ''}`)
+            .update(`${account.id}_${dateStr}_${amount}_${trn.originalDescription}_${trn.cardNumber || ''}${instSuffix}`)
             .digest('hex');
 
-          const existing = await prisma.transaction.findFirst({
-            where: {
-              accountId: account.id,
-              OR: [{ importHash }, { importHash: legacyHash }],
-            },
-          });
+          let existing = existingCardTxs.find(
+            (t) => !consumedTxIds.has(t.id) && (t.importHash === importHash || t.importHash === legacyHash)
+          );
+
+          if (!existing) {
+            const trnDateStr = trn.date.toISOString().split('T')[0];
+            const trnCompYm = competenceDate ? competenceDate.toISOString().slice(0, 7) : null;
+            const trnPrefix = normalizeText(trn.originalDescription).slice(0, 8);
+            existing = existingCardTxs.find((t) => {
+              if (consumedTxIds.has(t.id)) return false;
+              const tDateStr = t.date.toISOString().split('T')[0];
+              if (tDateStr !== trnDateStr) return false;
+              if (Math.abs(Number(t.amount) - amount) >= 0.01) return false;
+              const tCompYm = t.competenceDate ? t.competenceDate.toISOString().slice(0, 7) : null;
+              if (trnCompYm && tCompYm && trnCompYm !== tCompYm) return false;
+              if (trn.installmentNumber && t.installmentNumber && trn.installmentNumber !== t.installmentNumber) {
+                return false;
+              }
+              const tNorm = normalizeText(t.originalDescription || t.description);
+              const tPrefix = tNorm.slice(0, 8);
+              return (
+                tNorm.includes(trnPrefix) ||
+                normalizeText(trn.originalDescription).includes(tPrefix) ||
+                computeDescriptionSimilarity(trn.originalDescription, t.originalDescription || t.description).score >= 0.4
+              );
+            });
+
+            if (existing && !existing.importHash) {
+              await prisma.transaction.update({
+                where: { id: existing.id },
+                data: {
+                  importHash,
+                  originalDescription: existing.originalDescription || trn.originalDescription,
+                },
+              });
+              existing.importHash = importHash;
+            }
+          }
 
           if (existing) {
+            consumedTxIds.add(existing.id);
             skipped++;
             continue;
           }
@@ -1846,7 +2045,7 @@ export async function importRoutes(app: FastifyInstance) {
           inserted++;
         }
 
-        if (inserted > 0) {
+        if (inserted > 0 || rodolphoSummary) {
           await runAutoCategorization(prisma, workspaceId).catch(() => {});
         }
 
@@ -1854,6 +2053,7 @@ export async function importRoutes(app: FastifyInstance) {
           message: 'Fatura de Cartão Itaú importada com sucesso',
           inserted,
           skipped,
+          rodolphoSummary,
         });
       }
     } catch (itauErr) {

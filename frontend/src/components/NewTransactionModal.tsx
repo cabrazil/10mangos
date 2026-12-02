@@ -4,6 +4,7 @@ import React, { useState, useRef, useEffect } from "react";
 import { X, Calendar as CalendarIcon, Tag, CreditCard, DollarSign, ArrowRight, Layers, Repeat } from "lucide-react";
 import { CategoryCombobox } from "./CategoryCombobox";
 import { parseCurrencyInput } from "@/lib/utils";
+import { API_BASE } from "@/lib/api";
 
 export interface InitialTransactionData {
   type?: "EXPENSE" | "INCOME" | "TRANSFER";
@@ -131,7 +132,7 @@ export function NewTransactionModal({
       };
 
       if (type === "TRANSFER") {
-        const res = await fetch("http://localhost:3333/api/transfers", {
+        const res = await fetch(`${API_BASE}/transfers`, {
           method: "POST",
           headers: authHeaders,
           body: JSON.stringify({
@@ -149,7 +150,7 @@ export function NewTransactionModal({
         const isRecurring = repeatType === "RECURRING";
         const finalInstallments = repeatType === "INSTALLMENTS" ? Number(installments) : 1;
 
-        const res = await fetch("http://localhost:3333/api/transactions", {
+        const res = await fetch(`${API_BASE}/transactions`, {
           method: "POST",
           headers: authHeaders,
           body: JSON.stringify({

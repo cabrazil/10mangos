@@ -170,6 +170,11 @@ export const BUILTIN_RULES: BuiltinRule[] = [
     categoryName: 'Disney e Star+',
     keywords: ['disney', 'star+'],
   },
+  {
+    parentName: 'Assinaturas e serviços',
+    categoryName: 'OpenRouter',
+    keywords: ['openrouter', 'open router'],
+  },
 
   // APTO 83
   {

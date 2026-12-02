@@ -27,17 +27,21 @@ import {
   Zap,
   ArrowRightLeft,
   PieChart,
+  Target,
+  LogOut,
 } from "lucide-react";
 import { formatCurrency, formatDate, computeShiftedDate, isFinancialMovement } from "@/lib/utils";
+import { API_BASE } from "@/lib/api";
 import { NewTransactionModal } from "@/components/NewTransactionModal";
 import { EditTransactionModal } from "@/components/EditTransactionModal";
 import { ImportModal } from "@/components/ImportModal";
 import { CategoryReportView } from "@/components/CategoryReportView";
-
-const API_BASE = "http://localhost:3333/api";
+import { BudgetsView } from "@/components/BudgetsView";
+import { LoginView } from "@/components/LoginView";
 
 export default function DashboardPage() {
   const [mounted, setMounted] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [currentDate, setCurrentDate] = useState<Date>(() => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), 1);
@@ -45,7 +49,7 @@ export default function DashboardPage() {
   const [isNewTxOpen, setIsNewTxOpen] = useState(false);
   const [newTxInitialData, setNewTxInitialData] = useState<any | null>(null);
   const [isImportOpen, setIsImportOpen] = useState(false);
-  const [activeView, setActiveView] = useState<"OVERVIEW" | "CATEGORY_REPORT">("OVERVIEW");
+  const [activeView, setActiveView] = useState<"OVERVIEW" | "CATEGORY_REPORT" | "BUDGETS">("OVERVIEW");
   const [isAutoCategorizing, setIsAutoCategorizing] = useState(false);
   const [selectedTxForEdit, setSelectedTxForEdit] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
@@ -96,30 +100,17 @@ export default function DashboardPage() {
     async function init() {
       try {
         setLoading(true);
-        let token = localStorage.getItem("token");
-
-        // Se não tiver token, fazer login automático com Carlos Brazil
-        if (!token) {
-          const authRes = await fetch(`${API_BASE}/auth/login`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              email: "carlos@10mangos.local",
-              password: "admin123",
-            }),
-          });
-          if (authRes.ok) {
-            const authData = await authRes.json();
-            token = authData.token;
-            localStorage.setItem("token", token!);
-          }
-        }
+        const token = localStorage.getItem("token");
 
         if (token) {
-          await loadData(token, currentDate);
+          const ok = await loadData(token, currentDate);
+          setIsAuthenticated(ok);
+        } else {
+          setIsAuthenticated(false);
         }
       } catch (err) {
         console.error("Erro na inicialização:", err);
+        setIsAuthenticated(false);
       } finally {
         setLoading(false);
       }
@@ -131,15 +122,15 @@ export default function DashboardPage() {
 
   // Recarregar dados ao mudar o mês
   useEffect(() => {
-    if (mounted) {
+    if (mounted && isAuthenticated) {
       const token = localStorage.getItem("token");
       if (token) {
         loadData(token, currentDate);
       }
     }
-  }, [currentDate, mounted]);
+  }, [currentDate, mounted, isAuthenticated]);
 
-  async function loadData(token: string, targetDate: Date = currentDate) {
+  async function loadData(token: string, targetDate: Date = currentDate): Promise<boolean> {
     const authHeaders = {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
@@ -154,6 +145,11 @@ export default function DashboardPage() {
     try {
       // 1. Carregar Contas
       const accRes = await fetch(`${API_BASE}/accounts`, { headers: authHeaders });
+      if (accRes.status === 401) {
+        localStorage.removeItem("token");
+        setIsAuthenticated(false);
+        return false;
+      }
       if (accRes.ok) {
         const accData = await accRes.json();
         setAccounts(accData.accounts || []);
@@ -171,16 +167,24 @@ export default function DashboardPage() {
 
       // 3. Carregar Transações filtradas pelo mês selecionado
       const txRes = await fetch(
-        `${API_BASE}/transactions?startDate=${startDate}&endDate=${endDate}&limit=200`,
+        `${API_BASE}/transactions?startDate=${startDate}&endDate=${endDate}&limit=2000`,
         { headers: authHeaders }
       );
       if (txRes.ok) {
         const txData = await txRes.json();
         setTransactions(txData.data || []);
       }
+      return true;
     } catch (err) {
       console.error("Erro ao carregar dados:", err);
+      return false;
     }
+  }
+
+  function handleLogout() {
+    localStorage.removeItem("token");
+    localStorage.removeItem("user");
+    setIsAuthenticated(false);
   }
 
   async function handleDuplicateDirectly(e: React.MouseEvent, tx: any) {
@@ -298,11 +302,21 @@ export default function DashboardPage() {
     setIsNewTxOpen(true);
   }
 
+  function getCardMonthlyNetExpense(cardId: string) {
+    return Math.max(
+      0,
+      monthlyTransactions
+        .filter((t) => t.accountId === cardId && (t.type === "EXPENSE" || t.type === "INCOME"))
+        .reduce((acc, curr) => {
+          const absVal = Math.abs(Number(curr.amount));
+          return curr.type === "EXPENSE" ? acc + absVal : acc - absVal;
+        }, 0)
+    );
+  }
+
   function handlePayInvoice(card: any) {
     const defaultChecking = card.paymentAccountId || bankAccounts[0]?.id || accounts[0]?.id || "";
-    const monthlyCardExpense = monthlyTransactions
-      .filter((t) => t.accountId === card.id && t.type === "EXPENSE")
-      .reduce((acc, curr) => acc + Math.abs(Number(curr.amount)), 0);
+    const monthlyCardExpense = getCardMonthlyNetExpense(card.id);
     const balance = monthlyCardExpense > 0 ? monthlyCardExpense : Math.abs(Number(card.currentBalance || 0));
 
     setNewTxInitialData({
@@ -433,7 +447,7 @@ export default function DashboardPage() {
   const totalExpense = realizedExpense + pendingExpense;
   const projectedResult = totalIncome - totalExpense;
 
-  if (!mounted) {
+  if (!mounted || loading) {
     return (
       <div className="flex min-h-screen bg-slate-950 text-slate-100 items-center justify-center">
         <div className="flex items-center gap-3">
@@ -443,6 +457,19 @@ export default function DashboardPage() {
           <span className="font-bold text-slate-300 text-sm">Carregando 10mangos...</span>
         </div>
       </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return (
+      <LoginView
+        onLoginSuccess={async (token) => {
+          setLoading(true);
+          const ok = await loadData(token, currentDate);
+          setIsAuthenticated(ok);
+          setLoading(false);
+        }}
+      />
     );
   }
 
@@ -500,6 +527,17 @@ export default function DashboardPage() {
               <PieChart className="h-4 w-4" />
               <span>Gastos por Categoria</span>
             </button>
+            <button
+              onClick={() => setActiveView(activeView === "BUDGETS" ? "OVERVIEW" : "BUDGETS")}
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg font-medium text-sm transition-all text-left border ${
+                activeView === "BUDGETS"
+                  ? "bg-amber-500/15 text-amber-300 border-amber-500/40 shadow-sm"
+                  : "text-amber-400/90 bg-amber-500/5 hover:bg-amber-500/10 border-amber-500/20"
+              }`}
+            >
+              <Target className="h-4 w-4" />
+              <span>Orçamentos</span>
+            </button>
           </nav>
         </div>
 
@@ -512,6 +550,13 @@ export default function DashboardPage() {
             <p className="text-sm font-semibold truncate">Carlos Brazil</p>
             <p className="text-xs text-slate-500 truncate">Finanças Pessoais</p>
           </div>
+          <button
+            onClick={handleLogout}
+            title="Sair da conta"
+            className="p-2 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-slate-900 transition-colors"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
         </div>
       </aside>
 
@@ -601,6 +646,12 @@ export default function DashboardPage() {
                 const found = transactions.find((t) => t.id === txId);
                 if (found) setSelectedTxForEdit(found);
               }}
+            />
+          ) : activeView === "BUDGETS" ? (
+            <BudgetsView
+              currentDate={currentDate}
+              categories={categories}
+              onBack={() => setActiveView("OVERVIEW")}
             />
           ) : (
             <>
@@ -694,10 +745,8 @@ export default function DashboardPage() {
                   ) : (
                     creditCards.map((card) => {
                       const isSelected = accountFilter === card.id;
-                      const monthlyCardExpense = monthlyTransactions
-                        .filter((t) => t.accountId === card.id && t.type === "EXPENSE")
-                        .reduce((acc, curr) => acc + Math.abs(Number(curr.amount)), 0);
-                      const balance = monthlyCardExpense > 0 ? monthlyCardExpense : Math.abs(Number(card.currentBalance || 0));
+                      const monthlyCardExpense = getCardMonthlyNetExpense(card.id);
+                      const balance = monthlyCardExpense;
                       const limit = Number(card.creditLimit || 20000);
                       const percentage = Math.min(100, Math.round((balance / limit) * 100));
                       return (
@@ -849,7 +898,12 @@ export default function DashboardPage() {
                       <span className="ml-1 text-slate-500">
                         {isCardFilterActive ? (
                           <>
-                            · Total da Fatura (Despesas): <strong className="text-rose-400">{formatCurrency(filteredTotals.expense)}</strong>
+                            · Total da Fatura: <strong className="text-rose-400">{formatCurrency(Math.max(0, filteredTotals.expense - filteredTotals.income))}</strong>
+                            {filteredTotals.income > 0 && (
+                              <span className="ml-2 text-slate-400">
+                                (Estornos/IOF: <span className="text-emerald-400 font-semibold">-{formatCurrency(filteredTotals.income)}</span>)
+                              </span>
+                            )}
                             {filteredTotals.transfers > 0 && (
                               <span className="ml-2 text-slate-400">
                                 (Pagamentos anteriores: <span className="text-emerald-400 font-semibold">{formatCurrency(filteredTotals.transfers)}</span>)

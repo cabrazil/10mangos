@@ -21,6 +21,7 @@ import {
   CreditCard,
 } from "lucide-react";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { API_BASE } from "@/lib/api";
 
 interface CategoryOption {
   id: string;
@@ -139,10 +140,14 @@ export function ImportModal({
     accountCurrency?: string;
   } | null>(null);
 
+  // Opção para consolidar cartão adicional Rodolpho em 1 único lançamento (Fatura Itaú)
+  const [consolidateRodolpho, setConsolidateRodolpho] = useState(true);
+
   // Resultado da importação direta de fatura de cartão
   const [cardResult, setCardResult] = useState<{
     inserted: number;
     skipped: number;
+    rodolphoSummary?: { total: number; count: number; updated: boolean } | null;
   } | null>(null);
 
   const [error, setError] = useState<string | null>(null);
@@ -276,7 +281,7 @@ export function ImportModal({
 
     try {
       const res = await fetch(
-        `http://localhost:3333/api/imports/preview?accountId=${encodeURIComponent(selectedAccount)}`,
+        `${API_BASE}/imports/preview?accountId=${encodeURIComponent(selectedAccount)}`,
         {
           method: "POST",
           headers: {
@@ -348,7 +353,7 @@ export function ImportModal({
         })),
       };
 
-      const res = await fetch("http://localhost:3333/api/imports/confirm-reconciliation", {
+      const res = await fetch(`${API_BASE}/imports/confirm-reconciliation`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -395,13 +400,14 @@ export function ImportModal({
 
     const formData = new FormData();
     formData.append("accountId", selectedAccount);
+    formData.append("consolidateRodolpho", String(consolidateRodolpho));
     formData.append("file", file);
 
     const token = localStorage.getItem("token");
 
     try {
       const res = await fetch(
-        `http://localhost:3333/api/imports/organizze-csv?accountId=${encodeURIComponent(selectedAccount)}`,
+        `${API_BASE}/imports/organizze-csv?accountId=${encodeURIComponent(selectedAccount)}&consolidateRodolpho=${consolidateRodolpho}`,
         {
           method: "POST",
           headers: {
@@ -418,7 +424,11 @@ export function ImportModal({
         );
       }
 
-      setCardResult({ inserted: data.inserted ?? 0, skipped: data.skipped ?? 0 });
+      setCardResult({
+        inserted: data.inserted ?? 0,
+        skipped: data.skipped ?? 0,
+        rodolphoSummary: data.rodolphoSummary || null,
+      });
       setFile(null);
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
@@ -503,12 +513,12 @@ export function ImportModal({
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
       <div
-        className={`bg-slate-900 border border-slate-800 rounded-2xl w-full shadow-2xl overflow-hidden flex flex-col transition-all duration-200 ${
-          step === "REVIEW" ? "max-w-5xl max-h-[92vh]" : "max-w-lg"
+        className={`bg-slate-900 border border-slate-800 rounded-2xl w-full shadow-2xl overflow-hidden flex flex-col transition-all duration-200 max-h-[92vh] ${
+          step === "REVIEW" ? "max-w-5xl" : "max-w-lg"
         }`}
       >
         {/* Cabeçalho */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800 bg-slate-900/90">
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 bg-slate-900/90 flex-shrink-0">
           <div className="flex items-center gap-2.5">
             <div
               className={`p-2 rounded-xl border ${
@@ -558,13 +568,13 @@ export function ImportModal({
 
         {/* ETAPA 1: UPLOAD COM DUAS ABAS DISTINTAS */}
         {step === "UPLOAD" && (
-          <div className="p-6 space-y-5">
+          <div className="p-4 sm:p-5 space-y-3.5 overflow-y-auto">
             {/* Seletor de Abas: Conta Corrente (.OFX) vs Cartão de Crédito (.CSV/.XLS) */}
             <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-950 rounded-xl border border-slate-800">
               <button
                 type="button"
                 onClick={() => handleSwitchMode("CHECKING")}
-                className={`py-2.5 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition-all ${
+                className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition-all ${
                   mode === "CHECKING"
                     ? "bg-cyan-500 text-slate-950 shadow-sm"
                     : "text-slate-400 hover:text-slate-200"
@@ -577,7 +587,7 @@ export function ImportModal({
               <button
                 type="button"
                 onClick={() => handleSwitchMode("CREDIT_CARD")}
-                className={`py-2.5 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition-all ${
+                className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition-all ${
                   mode === "CREDIT_CARD"
                     ? "bg-emerald-500 text-slate-950 shadow-sm"
                     : "text-slate-400 hover:text-slate-200"
@@ -589,14 +599,14 @@ export function ImportModal({
             </div>
 
             {/* Conta ou Cartão Alvo */}
-            <div className="space-y-1.5">
+            <div className="space-y-1">
               <label className="text-xs font-semibold text-slate-400">
                 {mode === "CHECKING" ? "Conta Corrente a Conciliar" : "Cartão de Crédito da Fatura"}
               </label>
               <select
                 value={selectedAccount}
                 onChange={(e) => setSelectedAccount(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
               >
                 {activeAccountsList.map((a) => (
                   <option key={a.id} value={a.id}>
@@ -607,18 +617,18 @@ export function ImportModal({
             </div>
 
             {/* Dropzone específico para cada modo */}
-            <div className="space-y-1.5">
+            <div className="space-y-1">
               <label className="text-xs font-semibold text-slate-400">
                 {mode === "CHECKING"
                   ? "Arquivo de Extrato Bancário (.ofx)"
                   : "Arquivo da Fatura do Cartão (.csv, .xls, .xlsx)"}
               </label>
               <label
-                className={`border-2 border-dashed border-slate-800 rounded-2xl p-6 flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors bg-slate-950/40 ${
+                className={`border-2 border-dashed border-slate-800 rounded-2xl p-4 flex flex-col items-center justify-center gap-1.5 cursor-pointer transition-colors bg-slate-950/40 ${
                   mode === "CHECKING" ? "hover:border-cyan-500/50" : "hover:border-emerald-500/50"
                 }`}
               >
-                <FileSpreadsheet className="h-8 w-8 text-slate-400" />
+                <FileSpreadsheet className="h-6 w-6 text-slate-400" />
                 <div className="text-center">
                   <span
                     className={`text-xs font-semibold ${
@@ -672,7 +682,7 @@ export function ImportModal({
                 <p>• Efetiva as previsões existentes sem duplicar lançamentos e simula o saldo final da conta.</p>
               </div>
             ) : (
-              <div className="p-3.5 rounded-xl bg-emerald-500/5 border border-emerald-500/20 text-[11px] text-slate-400 space-y-1">
+              <div className="p-3.5 rounded-xl bg-emerald-500/5 border border-emerald-500/20 text-[11px] text-slate-400 space-y-2">
                 <div className="font-semibold text-emerald-300 flex items-center gap-1.5">
                   <CreditCard className="h-3.5 w-3.5 text-emerald-400" />
                   <span>Fluxo de Importação de Fatura (.CSV / .XLS):</span>
@@ -685,6 +695,19 @@ export function ImportModal({
                   • Ajusta automaticamente a <strong>competência da fatura</strong> e ignora compras que já foram
                   importadas antes.
                 </p>
+
+                <label className="pt-2 mt-1 border-t border-emerald-500/15 flex items-center gap-2 text-xs text-slate-200 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={consolidateRodolpho}
+                    onChange={(e) => setConsolidateRodolpho(e.target.checked)}
+                    className="rounded border-slate-700 bg-slate-950 text-emerald-500 focus:ring-0"
+                  />
+                  <span>
+                    Agrupar compras do adicional <strong>Rodolpho</strong> em{" "}
+                    <strong className="text-emerald-300">Gastos Rodolpho</strong> (Desp Rodo)
+                  </span>
+                </label>
               </div>
             )}
 
@@ -706,6 +729,13 @@ export function ImportModal({
                   </button>
                 </div>
                 <p>• {cardResult.inserted} lançamentos da fatura inseridos e categorizados.</p>
+                {cardResult.rodolphoSummary && (
+                  <p className="text-cyan-300">
+                    • Adicional Rodolpho consolidado ({cardResult.rodolphoSummary.count} compras):{" "}
+                    <strong>{formatCurrency(cardResult.rodolphoSummary.total)}</strong> em Desp Rodo (
+                    {cardResult.rodolphoSummary.updated ? "atualizado" : "criado"}).
+                  </p>
+                )}
                 {cardResult.skipped > 0 && (
                   <p>• {cardResult.skipped} lançamentos já existentes na fatura foram ignorados.</p>
                 )}

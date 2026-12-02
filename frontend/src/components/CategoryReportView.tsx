@@ -16,6 +16,7 @@ import {
   ChevronsUpDown,
 } from "lucide-react";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { API_BASE } from "@/lib/api";
 
 interface ReportTransaction {
   id: string;
@@ -74,8 +75,6 @@ interface CategoryReportViewProps {
   onBack: () => void;
   onSelectTransaction?: (txId: string) => void;
 }
-
-const API_BASE = "http://localhost:3333/api";
 
 // Helper para desenhar fatias de arco SVG no gráfico de rosca (Donut)
 function polarToCartesian(cx: number, cy: number, r: number, angleInDegrees: number) {

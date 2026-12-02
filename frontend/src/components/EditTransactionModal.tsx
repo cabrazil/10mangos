@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { X, Trash2, Calendar as CalendarIcon, Tag, CreditCard, DollarSign, CheckCircle2, Clock, Copy, ArrowRightLeft, Repeat, Layers, ChevronLeft, ChevronRight } from "lucide-react";
 import { CategoryCombobox } from "./CategoryCombobox";
 import { computeShiftedDate, parseCurrencyInput } from "@/lib/utils";
+import { API_BASE } from "@/lib/api";
 
 interface EditTransactionModalProps {
   isOpen: boolean;
@@ -139,7 +140,7 @@ export function EditTransactionModal({
       const isRecurring = repeatType === "RECURRING";
       const finalInstallments = repeatType === "INSTALLMENTS" ? Number(installments) : 1;
 
-      const res = await fetch(`http://localhost:3333/api/transactions/${transaction.id}`, {
+      const res = await fetch(`${API_BASE}/transactions/${transaction.id}`, {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
@@ -174,7 +175,7 @@ export function EditTransactionModal({
           .trim();
 
         if (cleanPattern.length >= 3) {
-          fetch("http://localhost:3333/api/categories/rules", {
+          fetch(`${API_BASE}/categories/rules`, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
@@ -205,7 +206,7 @@ export function EditTransactionModal({
 
     try {
       const token = localStorage.getItem("token");
-      const res = await fetch(`http://localhost:3333/api/transactions/${transaction.id}`, {
+      const res = await fetch(`${API_BASE}/transactions/${transaction.id}`, {
         method: "DELETE",
         headers: {
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -239,7 +240,7 @@ export function EditTransactionModal({
 
       const token = localStorage.getItem("token");
 
-      const res = await fetch("http://localhost:3333/api/transactions", {
+      const res = await fetch(`${API_BASE}/transactions`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

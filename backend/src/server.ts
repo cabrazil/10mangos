@@ -15,6 +15,7 @@ import { transactionRoutes } from './routes/transactions.routes.js';
 import { transferRoutes } from './routes/transfers.routes.js';
 import { importRoutes } from './routes/imports.routes.js';
 import { reportRoutes } from './routes/reports.routes.js';
+import { budgetRoutes } from './routes/budgets.routes.js';
 
 const app = Fastify({
   logger: process.env.NODE_ENV === 'development',
@@ -22,8 +23,12 @@ const app = Fastify({
 
 async function bootstrap() {
   // 1. CORS
+  const allowedOrigins = process.env.CORS_ORIGIN
+    ? process.env.CORS_ORIGIN.split(',').map((o) => o.trim()).filter(Boolean)
+    : ['http://localhost:3000', 'https://10mangos.cbrazil.com'];
+
   await app.register(cors, {
-    origin: true,
+    origin: process.env.NODE_ENV === 'production' ? allowedOrigins : true,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'x-workspace-id'],
@@ -112,6 +117,7 @@ async function bootstrap() {
   await app.register(transferRoutes, { prefix: '/api/transfers' });
   await app.register(importRoutes, { prefix: '/api/imports' });
   await app.register(reportRoutes, { prefix: '/api/reports' });
+  await app.register(budgetRoutes, { prefix: '/api/budgets' });
 
   // 9. Iniciar o servidor
   const port = Number(process.env.PORT) || 3333;
