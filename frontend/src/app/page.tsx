@@ -367,10 +367,6 @@ export default function DashboardPage() {
     () => monthlyTransactions.filter((t) => t.account?.type === "CREDIT_CARD").length,
     [monthlyTransactions]
   );
-  const uncategorizedMonthlyCount = useMemo(
-    () => monthlyTransactions.filter((t) => !t.categoryId && !isFinancialMovement(t)).length,
-    [monthlyTransactions]
-  );
 
   // Transações filtradas para exibição na lista
   const displayedTransactions = useMemo(() => {
@@ -391,6 +387,11 @@ export default function DashboardPage() {
       return tx.accountId === accountFilter;
     });
   }, [monthlyTransactions, accountFilter, searchTerm]);
+
+  const uncategorizedMonthlyCount = useMemo(
+    () => displayedTransactions.filter((t) => !t.categoryId && !isFinancialMovement(t)).length,
+    [displayedTransactions]
+  );
 
   // Subtotais da visão filtrada atual
   const filteredTotals = useMemo(() => {
