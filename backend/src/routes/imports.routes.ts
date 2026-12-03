@@ -188,8 +188,7 @@ function parseImportBuffer(
           memoLower.includes('pix transf') ||
           memoLower.includes('transf pix') ||
           memoLower.includes('resgate cdb') ||
-          memoLower.includes('aplicacao cdb') ||
-          memoLower.includes('tit pag tit ulo')
+          memoLower.includes('aplicacao cdb')
         ) {
           type = TransactionType.TRANSFER;
         }

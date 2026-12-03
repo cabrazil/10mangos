@@ -1089,27 +1089,30 @@ export function ImportModal({
                               className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
                             />
 
-                            {row.type === "TRANSFER" ? (
-                              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-950/60 border border-slate-800 text-[11px] text-slate-400">
-                                <ArrowRightLeft className="h-3 w-3 text-slate-400 flex-shrink-0" />
-                                <span className="truncate">Movimentação / Transferência</span>
-                              </div>
-                            ) : (
-                              <select
-                                value={row.selectedCategoryId || ""}
-                                onChange={(e) =>
-                                  updateRow(row.tempId, { selectedCategoryId: e.target.value || null })
-                                }
-                                className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
-                              >
-                                <option value="">Sem categoria</option>
-                                {flatCategories.map((cat) => (
-                                  <option key={cat.id} value={cat.id}>
-                                    {cat.label}
-                                  </option>
-                                ))}
-                              </select>
-                            )}
+                            <select
+                              value={row.selectedCategoryId || ""}
+                              onChange={(e) => {
+                                const newCatId = e.target.value || null;
+                                updateRow(row.tempId, {
+                                  selectedCategoryId: newCatId,
+                                  ...(newCatId && row.type === "TRANSFER"
+                                    ? { type: row.amount >= 0 ? "INCOME" : "EXPENSE" }
+                                    : {}),
+                                });
+                              }}
+                              className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
+                            >
+                              <option value="">
+                                {row.type === "TRANSFER"
+                                  ? "↔ Movimentação / Sem categoria"
+                                  : "Sem categoria"}
+                              </option>
+                              {flatCategories.map((cat) => (
+                                <option key={cat.id} value={cat.id}>
+                                  {cat.label}
+                                </option>
+                              ))}
+                            </select>
                           </div>
                         )}
 

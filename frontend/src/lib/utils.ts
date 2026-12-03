@@ -117,10 +117,7 @@ export function isFinancialMovement(tx: {
     desc.includes("pagto fatura") ||
     desc.includes("pagto cartao") ||
     desc.includes("pgto cartao") ||
-    desc.includes("pagamento cartao") ||
-    desc.includes("tit pag tit ulo") ||
-    desc.includes("pagamento boleto") ||
-    desc.includes("pagamento de boleto")
+    desc.includes("pagamento cartao")
   ) {
     return true;
   }

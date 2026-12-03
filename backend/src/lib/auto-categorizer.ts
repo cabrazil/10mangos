@@ -35,9 +35,6 @@ export function isFinancialMovementDesc(normDesc: string): boolean {
     normDesc.includes('pagto cartao') ||
     normDesc.includes('pgto cartao') ||
     normDesc.includes('pagamento cartao') ||
-    normDesc.includes('tit pag tit ulo') ||
-    normDesc.includes('pagamento boleto') ||
-    normDesc.includes('pagamento de boleto') ||
     normDesc.includes('resgate cdb') ||
     normDesc.includes('aplicacao cdb') ||
     normDesc.includes('resgate poupanca') ||
