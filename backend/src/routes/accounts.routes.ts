@@ -1,6 +1,6 @@
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { AccountType, InvestmentType } from '@prisma/client';
+import { AccountType, InvestmentType, TransactionStatus } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 
 export async function accountRoutes(app: FastifyInstance) {
@@ -9,6 +9,11 @@ export async function accountRoutes(app: FastifyInstance) {
   // Listar todas as contas do workspace atual
   app.get('/', async (request) => {
     const { workspaceId } = request.user;
+    const { month } = z
+      .object({
+        month: z.string().optional(),
+      })
+      .parse(request.query);
 
     const accounts = await prisma.account.findMany({
       where: {
@@ -16,6 +21,60 @@ export async function accountRoutes(app: FastifyInstance) {
         isArchived: false,
       },
       orderBy: [{ type: 'asc' }, { displayOrder: 'asc' }, { name: 'asc' }],
+    });
+
+    // Se ?month=YYYY-MM for informado, calcula o saldo de fechamento acumulado até o fim do mês
+    const clearedMap = new Map<string, number>();
+    const projectedMap = new Map<string, number>();
+
+    if (month && /^\d{4}-\d{2}/.test(month)) {
+      const [yStr, mStr] = month.split('-');
+      const year = Number(yStr);
+      const mZero = Number(mStr) - 1;
+      const monthEnd = new Date(Date.UTC(year, mZero + 1, 0, 23, 59, 59, 999));
+
+      const [clearedSums, allSums] = await Promise.all([
+        prisma.transaction.groupBy({
+          by: ['accountId'],
+          where: {
+            workspaceId,
+            status: { in: [TransactionStatus.CLEARED, TransactionStatus.RECONCILED] },
+            date: { lte: monthEnd },
+          },
+          _sum: { amount: true },
+        }),
+        prisma.transaction.groupBy({
+          by: ['accountId'],
+          where: {
+            workspaceId,
+            date: { lte: monthEnd },
+          },
+          _sum: { amount: true },
+        }),
+      ]);
+
+      for (const row of clearedSums) {
+        clearedMap.set(row.accountId, Number(row._sum.amount || 0));
+      }
+      for (const row of allSums) {
+        projectedMap.set(row.accountId, Number(row._sum.amount || 0));
+      }
+    }
+
+    const enrichedAccounts = accounts.map((acc) => {
+      const initBal = Number(acc.initialBalance);
+      const monthClosingClearedBalance = month
+        ? Number((initBal + (clearedMap.get(acc.id) ?? 0)).toFixed(2))
+        : Number(acc.currentBalance);
+      const monthClosingProjectedBalance = month
+        ? Number((initBal + (projectedMap.get(acc.id) ?? 0)).toFixed(2))
+        : Number(acc.projectedBalance);
+
+      return {
+        ...acc,
+        monthClosingClearedBalance,
+        monthClosingProjectedBalance,
+      };
     });
 
     // Totais de patrimônio e saldo
@@ -34,7 +93,7 @@ export async function accountRoutes(app: FastifyInstance) {
     const netWorth = totalChecking + totalInvestments - totalCreditCardDebt;
 
     return {
-      accounts,
+      accounts: enrichedAccounts,
       summary: {
         totalChecking,
         totalInvestments,

@@ -143,8 +143,10 @@ export default function DashboardPage() {
     const endDate = `${year}-${String(month + 1).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}T23:59:59.999Z`;
 
     try {
-      // 1. Carregar Contas
-      const accRes = await fetch(`${API_BASE}/accounts`, { headers: authHeaders });
+      const monthParam = `${year}-${String(month + 1).padStart(2, "0")}`;
+
+      // 1. Carregar Contas (com saldo de fechamento do mês selecionado)
+      const accRes = await fetch(`${API_BASE}/accounts?month=${monthParam}`, { headers: authHeaders });
       if (accRes.status === 401) {
         localStorage.removeItem("token");
         setIsAuthenticated(false);
@@ -413,14 +415,15 @@ export default function DashboardPage() {
     return acc?.type === "CREDIT_CARD";
   }, [accountFilter, accounts]);
 
-  // Nome da conta selecionada quando for filtro específico
-  const selectedAccountName = useMemo(() => {
+  // Conta selecionada quando for filtro específico
+  const selectedAccountObj = useMemo(() => {
     if (accountFilter === "ALL" || accountFilter === "BANK_ACCOUNTS" || accountFilter === "CREDIT_CARDS") {
       return null;
     }
-    const acc = accounts.find((a) => a.id === accountFilter);
-    return acc ? acc.name : null;
+    return accounts.find((a) => a.id === accountFilter) || null;
   }, [accounts, accountFilter]);
+
+  const selectedAccountName = selectedAccountObj ? selectedAccountObj.name : null;
 
   // Totais do mês calculados dinamicamente dos lançamentos do mês selecionado
   // 1. Realizado (Pago / Efetivado):
@@ -910,6 +913,38 @@ export default function DashboardPage() {
                                 (Pagamentos anteriores: <span className="text-emerald-400 font-semibold">{formatCurrency(filteredTotals.transfers)}</span>)
                               </span>
                             )}
+                          </>
+                        ) : selectedAccountObj && selectedAccountObj.type !== "CREDIT_CARD" && !searchTerm ? (
+                          <>
+                            · Saldo {isCurrentMonth ? "atual" : `em ${capitalizedMonth}`}:{" "}
+                            <strong
+                              className={
+                                Number(selectedAccountObj.monthClosingClearedBalance ?? selectedAccountObj.currentBalance) >= 0
+                                  ? "text-emerald-400"
+                                  : "text-rose-400"
+                              }
+                            >
+                              {formatCurrency(
+                                Number(selectedAccountObj.monthClosingClearedBalance ?? selectedAccountObj.currentBalance),
+                                selectedAccountObj.currency || "BRL"
+                              )}
+                            </strong>
+                            {selectedAccountObj.monthClosingProjectedBalance !== undefined &&
+                              Math.abs(
+                                Number(selectedAccountObj.monthClosingProjectedBalance) -
+                                  Number(selectedAccountObj.monthClosingClearedBalance)
+                              ) >= 0.01 && (
+                                <span className="ml-2 text-slate-400">
+                                  (Previsto:{" "}
+                                  <span className="text-amber-300 font-semibold">
+                                    {formatCurrency(
+                                      Number(selectedAccountObj.monthClosingProjectedBalance),
+                                      selectedAccountObj.currency || "BRL"
+                                    )}
+                                  </span>
+                                  )
+                                </span>
+                              )}
                           </>
                         ) : (
                           <>
