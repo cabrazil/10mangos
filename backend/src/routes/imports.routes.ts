@@ -2,7 +2,7 @@ import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import crypto from 'crypto';
 import * as xlsx from 'xlsx';
-import { ImportSource, ImportStatus, ImportRowStatus, TransactionSource, TransactionType, TransactionStatus, AccountType, Account, Category } from '@prisma/client';
+import { ImportSource, ImportStatus, ImportRowStatus, TransactionSource, TransactionType, TransactionStatus, AccountType, Account, Category, TransferKind } from '@prisma/client';
 import { parseOfxString } from '../lib/ofx-parser.js';
 import { parseItauCardStatement } from '../lib/itau-card-parser.js';
 import { parseNubankCsv } from '../lib/nubank-parser.js';
@@ -637,6 +637,33 @@ export async function importRoutes(app: FastifyInstance) {
       orderBy: { date: 'asc' },
     });
 
+    const otherAccounts = await prisma.account.findMany({
+      where: {
+        workspaceId,
+        id: { not: account.id },
+        isArchived: false,
+      },
+      select: { id: true, name: true, type: true, currency: true },
+      orderBy: { name: 'asc' },
+    });
+
+    const otherAccountTransactions = await prisma.transaction.findMany({
+      where: {
+        workspaceId,
+        accountId: { not: account.id },
+        date: {
+          gte: new Date(minTs - 3 * 86400 * 1000),
+          lte: new Date(maxTs + 3 * 86400 * 1000),
+        },
+        transferFrom: null,
+        transferTo: null,
+      },
+      include: {
+        account: { select: { id: true, name: true, type: true } },
+      },
+      orderBy: { date: 'asc' },
+    });
+
     const usedTxIds = new Set<string>();
     const itemMatchMap = new Map<
       string,
@@ -816,7 +843,8 @@ export async function importRoutes(app: FastifyInstance) {
       });
     }
 
-    // Montar lista final de itens para revisão
+    // Montar lista final de itens para revisão (incluindo detecção cruzada de transferências entre contas)
+    const usedOtherTxIds = new Set<string>();
     const previewItems = parsed.items.map((item) => {
       const matchInfo = itemMatchMap.get(item.tempId) || {
         matchStatus: 'NEW' as const,
@@ -827,9 +855,46 @@ export async function importRoutes(app: FastifyInstance) {
         matchReason: null,
       };
 
+      let suggestedTransferAccountId: string | null = null;
+      let suggestedTransferAccountName: string | null = null;
+      let suggestedCounterpartTxId: string | null = null;
+      let matchReason = matchInfo.matchReason;
+
+      const normDesc = normalizeText(item.description);
+      const couldBeTransfer =
+        item.type === TransactionType.TRANSFER ||
+        normDesc.includes('pix') ||
+        normDesc.includes('transf') ||
+        normDesc.includes('ted ') ||
+        normDesc.includes('doc ') ||
+        normDesc.includes('resgate') ||
+        normDesc.includes('aplicacao');
+
+      if (matchInfo.matchStatus === 'NEW' && couldBeTransfer) {
+        const itemTs = new Date(`${item.date}T12:00:00Z`).getTime();
+        const counterpart = otherAccountTransactions.find((otx) => {
+          if (usedOtherTxIds.has(otx.id)) return false;
+          if (Math.abs(Number(otx.amount) + item.amount) >= 0.01) return false;
+          const otxTs = new Date(`${otx.date.toISOString().split('T')[0]}T12:00:00Z`).getTime();
+          return Math.abs(itemTs - otxTs) <= 2 * 86400 * 1000;
+        });
+
+        if (counterpart) {
+          usedOtherTxIds.add(counterpart.id);
+          suggestedTransferAccountId = counterpart.accountId;
+          suggestedTransferAccountName = counterpart.account.name;
+          suggestedCounterpartTxId = counterpart.id;
+          matchReason = `⇄ Espelho de mesmo valor encontrado em ${counterpart.account.name}`;
+        }
+      }
+
       return {
         ...item,
         ...matchInfo,
+        matchReason,
+        suggestedTransferAccountId,
+        suggestedTransferAccountName,
+        suggestedCounterpartTxId,
       };
     });
 
@@ -882,6 +947,7 @@ export async function importRoutes(app: FastifyInstance) {
       summary,
       items: previewItems,
       availableCandidates,
+      otherAccounts,
     });
   });
 
@@ -912,6 +978,7 @@ export async function importRoutes(app: FastifyInstance) {
           fitId: z.string().nullable().optional(),
           importHash: z.string().optional(),
           categoryId: z.string().uuid().nullable().optional(),
+          transferAccountId: z.string().uuid().nullable().optional(),
           installmentNumber: z.number().nullable().optional(),
           notes: z.string().nullable().optional(),
         })
@@ -958,6 +1025,13 @@ export async function importRoutes(app: FastifyInstance) {
     }
 
     const reconciledTxIds = new Set<string>();
+    const affectedAccountIds = new Set<string>([account.id]);
+
+    const otherWorkspaceAccounts = await prisma.account.findMany({
+      where: { workspaceId, id: { not: account.id } },
+      select: { id: true, type: true },
+    });
+    const otherAccountsMap = new Map(otherWorkspaceAccounts.map((a) => [a.id, a]));
 
     await prisma.$transaction(
       async (tx) => {
@@ -1041,11 +1115,15 @@ export async function importRoutes(app: FastifyInstance) {
               .digest('hex');
           }
 
+          const isCrossTransfer = Boolean(item.transferAccountId && otherAccountsMap.has(item.transferAccountId));
+          const finalType = isCrossTransfer ? TransactionType.TRANSFER : (item.type as TransactionType);
+          const finalCatId = isCrossTransfer ? null : (item.categoryId || null);
+
           const createdTx = await tx.transaction.create({
             data: {
               workspaceId,
               accountId: account.id,
-              type: item.type as TransactionType,
+              type: finalType,
               status: TransactionStatus.CLEARED,
               source: (item.source as TransactionSource) || TransactionSource.OFX_IMPORT,
               amount: item.amount,
@@ -1056,7 +1134,7 @@ export async function importRoutes(app: FastifyInstance) {
               originalDescription: item.originalDescription || item.description,
               fitId: safeFitId,
               importHash: safeImportHash,
-              categoryId: item.categoryId || null,
+              categoryId: finalCatId,
               installmentNumber: item.installmentNumber || null,
               notes: item.notes || null,
               createdById: userId,
@@ -1066,11 +1144,89 @@ export async function importRoutes(app: FastifyInstance) {
           if (safeFitId) fitIdOwnerMap.set(safeFitId, createdTx.id);
           if (safeImportHash) hashOwnerMap.set(safeImportHash, createdTx.id);
 
+          // Se for transferência com conta vinculada, cria ou liga o lançamento espelho na outra conta
+          if (isCrossTransfer && item.transferAccountId) {
+            const targetAcc = otherAccountsMap.get(item.transferAccountId)!;
+            affectedAccountIds.add(targetAcc.id);
+
+            const targetAmount = -item.amount;
+            const winStart = new Date(parsedDate.getTime() - 2 * 86400 * 1000);
+            const winEnd = new Date(parsedDate.getTime() + 2 * 86400 * 1000);
+
+            const existingCounterpart = await tx.transaction.findFirst({
+              where: {
+                workspaceId,
+                accountId: targetAcc.id,
+                amount: targetAmount,
+                date: { gte: winStart, lte: winEnd },
+                transferFrom: null,
+                transferTo: null,
+              },
+              orderBy: { date: 'asc' },
+            });
+
+            let counterpartId: string;
+            if (existingCounterpart) {
+              await tx.transaction.update({
+                where: { id: existingCounterpart.id },
+                data: {
+                  type: TransactionType.TRANSFER,
+                  categoryId: null,
+                },
+              });
+              counterpartId = existingCounterpart.id;
+            } else {
+              const createdCounterpart = await tx.transaction.create({
+                data: {
+                  workspaceId,
+                  accountId: targetAcc.id,
+                  type: TransactionType.TRANSFER,
+                  status: TransactionStatus.CLEARED,
+                  source: (item.source as TransactionSource) || TransactionSource.OFX_IMPORT,
+                  amount: targetAmount,
+                  date: parsedDate,
+                  clearedDate: parsedDate,
+                  description: item.description || 'Transferência entre contas',
+                  originalDescription: item.originalDescription || item.description,
+                  createdById: userId,
+                },
+              });
+              counterpartId = createdCounterpart.id;
+            }
+
+            const isOutgoing = item.amount < 0;
+            const fromTxId = isOutgoing ? createdTx.id : counterpartId;
+            const toTxId = isOutgoing ? counterpartId : createdTx.id;
+            const destAccountType = isOutgoing ? targetAcc.type : account.type;
+            const transferKind =
+              destAccountType === AccountType.CREDIT_CARD
+                ? TransferKind.INVOICE_PAYMENT
+                : destAccountType === AccountType.INVESTMENT
+                ? isOutgoing
+                  ? TransferKind.INVESTMENT_DEPOSIT
+                  : TransferKind.INVESTMENT_WITHDRAWAL
+                : TransferKind.TRANSFER;
+
+            await tx.transfer.create({
+              data: {
+                workspaceId,
+                kind: transferKind,
+                fromTransactionId: fromTxId,
+                toTransactionId: toTxId,
+                amount: Math.abs(item.amount),
+                date: parsedDate,
+                description: item.description || 'Transferência entre contas',
+              },
+            });
+          }
+
           created++;
         }
 
-        // Garantir recálculo exato do saldo da conta via função nativa do PostgreSQL
-        await tx.$executeRawUnsafe(`SELECT fn_recalculate_account_balance('${account.id}'::uuid);`);
+        // Garantir recálculo exato do saldo de todas as contas afetadas via função nativa do PostgreSQL
+        for (const accId of affectedAccountIds) {
+          await tx.$executeRawUnsafe(`SELECT fn_recalculate_account_balance('${accId}'::uuid);`);
+        }
       },
       { maxWait: 30000, timeout: 60000 }
     );

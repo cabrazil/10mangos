@@ -68,6 +68,9 @@ interface PreviewItem {
   matchScore: number;
   matchMethod: "FITID" | "AUTO_EXACT" | "AUTO_FUZZY" | null;
   matchReason: string | null;
+  suggestedTransferAccountId?: string | null;
+  suggestedTransferAccountName?: string | null;
+  suggestedCounterpartTxId?: string | null;
 }
 
 interface EditableReconciliationItem extends PreviewItem {
@@ -76,6 +79,8 @@ interface EditableReconciliationItem extends PreviewItem {
   keepExistingDescription: boolean;
   customDescription: string;
   selectedCategoryId: string | null;
+  createKind: "CATEGORY" | "TRANSFER";
+  transferAccountId: string | null;
 }
 
 interface PreviewResponse {
@@ -102,6 +107,7 @@ interface PreviewResponse {
   };
   items: PreviewItem[];
   availableCandidates: CandidateTransaction[];
+  otherAccounts?: Array<{ id: string; name: string; type: string; currency: string }>;
 }
 
 interface ImportModalProps {
@@ -301,14 +307,22 @@ export function ImportModal({
       const preview: PreviewResponse = data;
       setPreviewData(preview);
 
-      const editable: EditableReconciliationItem[] = preview.items.map((item) => ({
-        ...item,
-        action: item.defaultAction,
-        selectedTransactionId: item.matchedTransaction?.id || null,
-        keepExistingDescription: true,
-        customDescription: item.description,
-        selectedCategoryId: item.matchedTransaction?.categoryId || item.suggestedCategoryId || null,
-      }));
+      const editable: EditableReconciliationItem[] = preview.items.map((item) => {
+        const defaultIsTransfer = Boolean(
+          item.suggestedTransferAccountId || (item.type === "TRANSFER" && !item.suggestedCategoryId)
+        );
+        return {
+          ...item,
+          action: item.defaultAction,
+          selectedTransactionId: item.matchedTransaction?.id || null,
+          keepExistingDescription: true,
+          customDescription: item.description,
+          selectedCategoryId: item.matchedTransaction?.categoryId || item.suggestedCategoryId || null,
+          createKind: defaultIsTransfer ? "TRANSFER" : "CATEGORY",
+          transferAccountId:
+            item.suggestedTransferAccountId || preview.otherAccounts?.[0]?.id || null,
+        };
+      });
 
       setRows(editable);
       setStep("REVIEW");
@@ -341,13 +355,22 @@ export function ImportModal({
           date: r.date,
           competenceDate: r.competenceDate,
           amount: r.amount,
-          type: r.type,
+          type:
+            r.action === "CREATE"
+              ? r.createKind === "TRANSFER"
+                ? "TRANSFER"
+                : r.amount >= 0
+                ? "INCOME"
+                : "EXPENSE"
+              : r.type,
           source: r.source,
           description: r.action === "CREATE" ? r.customDescription : r.description,
           originalDescription: r.originalDescription,
           fitId: r.fitId,
           importHash: r.importHash,
-          categoryId: r.selectedCategoryId || null,
+          categoryId: r.action === "CREATE" && r.createKind === "TRANSFER" ? null : r.selectedCategoryId || null,
+          transferAccountId:
+            r.action === "CREATE" && r.createKind === "TRANSFER" ? r.transferAccountId : null,
           installmentNumber: r.installmentNumber,
           notes: r.notes,
         })),
@@ -1080,39 +1103,90 @@ export function ImportModal({
                         )}
 
                         {row.action === "CREATE" && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <input
-                              type="text"
-                              value={row.customDescription}
-                              onChange={(e) => updateRow(row.tempId, { customDescription: e.target.value })}
-                              placeholder="Descrição do lançamento"
-                              className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
-                            />
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <input
+                                type="text"
+                                value={row.customDescription}
+                                onChange={(e) => updateRow(row.tempId, { customDescription: e.target.value })}
+                                placeholder="Descrição do lançamento"
+                                className="flex-1 min-w-0 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
+                              />
 
-                            <select
-                              value={row.selectedCategoryId || ""}
-                              onChange={(e) => {
-                                const newCatId = e.target.value || null;
-                                updateRow(row.tempId, {
-                                  selectedCategoryId: newCatId,
-                                  ...(newCatId && row.type === "TRANSFER"
-                                    ? { type: row.amount >= 0 ? "INCOME" : "EXPENSE" }
-                                    : {}),
-                                });
-                              }}
-                              className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
-                            >
-                              <option value="">
-                                {row.type === "TRANSFER"
-                                  ? "↔ Movimentação / Sem categoria"
-                                  : "Sem categoria"}
-                              </option>
-                              {flatCategories.map((cat) => (
-                                <option key={cat.id} value={cat.id}>
-                                  {cat.label}
-                                </option>
-                              ))}
-                            </select>
+                              <div className="flex items-center bg-slate-950 p-0.5 rounded-lg border border-slate-800 flex-shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => updateRow(row.tempId, { createKind: "CATEGORY" })}
+                                  title="Classificar como despesa ou receita em uma categoria"
+                                  className={`px-2 py-1 rounded-md text-[10px] font-semibold transition-colors ${
+                                    row.createKind === "CATEGORY"
+                                      ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                                      : "text-slate-400 hover:text-slate-200"
+                                  }`}
+                                >
+                                  {row.amount >= 0 ? "Receita" : "Despesa"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateRow(row.tempId, {
+                                      createKind: "TRANSFER",
+                                      transferAccountId:
+                                        row.transferAccountId ||
+                                        previewData.otherAccounts?.[0]?.id ||
+                                        null,
+                                    })
+                                  }
+                                  title="Transferência cruzada entre duas contas suas"
+                                  className={`px-2 py-1 rounded-md text-[10px] font-semibold flex items-center gap-1 transition-colors ${
+                                    row.createKind === "TRANSFER"
+                                      ? "bg-blue-500/20 text-blue-300 border border-blue-500/30"
+                                      : "text-slate-400 hover:text-slate-200"
+                                  }`}
+                                >
+                                  <ArrowRightLeft className="h-2.5 w-2.5" />
+                                  <span>Transf.</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            {row.createKind === "TRANSFER" ? (
+                              <div className="flex items-center gap-2">
+                                <span className="text-[10px] font-semibold text-blue-400 flex-shrink-0">
+                                  {row.amount < 0 ? "Para conta:" : "Da conta:"}
+                                </span>
+                                <select
+                                  value={row.transferAccountId || ""}
+                                  onChange={(e) =>
+                                    updateRow(row.tempId, { transferAccountId: e.target.value || null })
+                                  }
+                                  className="flex-1 bg-slate-950 border border-blue-500/30 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-blue-400"
+                                >
+                                  <option value="">Movimentação avulsa (sem conta destino)</option>
+                                  {(previewData.otherAccounts || []).map((acc) => (
+                                    <option key={acc.id} value={acc.id}>
+                                      {acc.name}
+                                      {row.suggestedTransferAccountId === acc.id ? " ★ (Espelho detectado)" : ""}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            ) : (
+                              <select
+                                value={row.selectedCategoryId || ""}
+                                onChange={(e) =>
+                                  updateRow(row.tempId, { selectedCategoryId: e.target.value || null })
+                                }
+                                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
+                              >
+                                <option value="">Sem categoria</option>
+                                {flatCategories.map((cat) => (
+                                  <option key={cat.id} value={cat.id}>
+                                    {cat.label}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                           </div>
                         )}
 
