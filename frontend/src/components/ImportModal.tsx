@@ -149,6 +149,12 @@ export function ImportModal({
   // Opção para consolidar cartão adicional Rodolpho em 1 único lançamento (Fatura Itaú)
   const [consolidateRodolpho, setConsolidateRodolpho] = useState(true);
 
+  // Mês da fatura (YYYY-MM) para alocação explícita de competência em faturas de cartão
+  const [invoiceMonth, setInvoiceMonth] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  });
+
   // Resultado da importação direta de fatura de cartão
   const [cardResult, setCardResult] = useState<{
     inserted: number;
@@ -202,6 +208,8 @@ export function ImportModal({
     setError(null);
     setCardResult(null);
     setReconcileResult(null);
+    const now = new Date();
+    setInvoiceMonth(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`);
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
@@ -424,13 +432,16 @@ export function ImportModal({
     const formData = new FormData();
     formData.append("accountId", selectedAccount);
     formData.append("consolidateRodolpho", String(consolidateRodolpho));
+    if (invoiceMonth) {
+      formData.append("invoiceMonth", invoiceMonth);
+    }
     formData.append("file", file);
 
     const token = localStorage.getItem("token");
 
     try {
       const res = await fetch(
-        `${API_BASE}/imports/organizze-csv?accountId=${encodeURIComponent(selectedAccount)}&consolidateRodolpho=${consolidateRodolpho}`,
+        `${API_BASE}/imports/organizze-csv?accountId=${encodeURIComponent(selectedAccount)}&consolidateRodolpho=${consolidateRodolpho}&invoiceMonth=${encodeURIComponent(invoiceMonth)}`,
         {
           method: "POST",
           headers: {
@@ -621,22 +632,37 @@ export function ImportModal({
               </button>
             </div>
 
-            {/* Conta ou Cartão Alvo */}
-            <div className="space-y-1">
-              <label className="text-xs font-semibold text-slate-400">
-                {mode === "CHECKING" ? "Conta Corrente a Conciliar" : "Cartão de Crédito da Fatura"}
-              </label>
-              <select
-                value={selectedAccount}
-                onChange={(e) => setSelectedAccount(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
-              >
-                {activeAccountsList.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
+            {/* Conta ou Cartão Alvo (+ Mês da Fatura no modo Cartão) */}
+            <div className={mode === "CREDIT_CARD" ? "grid grid-cols-1 sm:grid-cols-2 gap-3" : ""}>
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-400">
+                  {mode === "CHECKING" ? "Conta Corrente a Conciliar" : "Cartão de Crédito da Fatura"}
+                </label>
+                <select
+                  value={selectedAccount}
+                  onChange={(e) => setSelectedAccount(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+                >
+                  {activeAccountsList.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {mode === "CREDIT_CARD" && (
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-400">
+                    Mês da Fatura (Competência)
+                  </label>
+                  <input
+                    type="month"
+                    value={invoiceMonth}
+                    onChange={(e) => setInvoiceMonth(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500 [color-scheme:dark]"
+                  />
+                </div>
+              )}
             </div>
 
             {/* Dropzone específico para cada modo */}
@@ -685,7 +711,17 @@ export function ImportModal({
                   onChange={(e) => {
                     setError(null);
                     setCardResult(null);
-                    setFile(e.target.files?.[0] || null);
+                    const pickedFile = e.target.files?.[0] || null;
+                    setFile(pickedFile);
+                    if (pickedFile) {
+                      const ymMatch = pickedFile.name.match(/(\d{4})-(\d{2})/);
+                      if (ymMatch) {
+                        const mNum = parseInt(ymMatch[2], 10);
+                        if (mNum >= 1 && mNum <= 12) {
+                          setInvoiceMonth(`${ymMatch[1]}-${ymMatch[2]}`);
+                        }
+                      }
+                    }
                   }}
                 />
               </label>

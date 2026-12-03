@@ -1576,6 +1576,28 @@ export async function importRoutes(app: FastifyInstance) {
       (data.fields.consolidateRodolpho as any)?.value ??
       (request.query as any)?.consolidateRodolpho;
     const consolidateRodolpho = String(consolidateRodolphoRaw) === 'true';
+    const invoiceMonthRaw =
+      ((data.fields.invoiceMonth as any)?.value as string) ||
+      ((request.query as any)?.invoiceMonth as string) ||
+      '';
+    let explicitInvoiceCompetence: Date | null = null;
+    const invoiceMonthMatch = invoiceMonthRaw.trim().match(/^(\d{4})-(\d{2})$/);
+    if (invoiceMonthMatch) {
+      const y = parseInt(invoiceMonthMatch[1], 10);
+      const m = parseInt(invoiceMonthMatch[2], 10);
+      if (m >= 1 && m <= 12) {
+        explicitInvoiceCompetence = new Date(Date.UTC(y, m - 1, 1, 12, 0, 0));
+      }
+    } else {
+      const fnMatch = data.filename.match(/(\d{4})-(\d{2})/);
+      if (fnMatch) {
+        const y = parseInt(fnMatch[1], 10);
+        const m = parseInt(fnMatch[2], 10);
+        if (m >= 1 && m <= 12) {
+          explicitInvoiceCompetence = new Date(Date.UTC(y, m - 1, 1, 12, 0, 0));
+        }
+      }
+    }
 
     if (!accountId) {
       return reply.status(400).send({ error: 'Conta de destino não informada' });
@@ -1809,13 +1831,17 @@ export async function importRoutes(app: FastifyInstance) {
             }
           }
 
-          // Se for cartão de crédito e a compra ocorreu no final do mês anterior (dias 28-31),
-          // define a fatura de competência para o mês seguinte
+          // Define a competência da fatura: prioriza o mês explícito informado pelo usuário
+          // (ou detectado no nome do arquivo); caso contrário, usa fallback de fechamento dia 28+
           let competenceDate: Date | null = null;
           if (account.type === AccountType.CREDIT_CARD && !trn.isPayment) {
-            const day = trn.date.getUTCDate();
-            if (day >= 28) {
-              competenceDate = new Date(Date.UTC(trn.date.getUTCFullYear(), trn.date.getUTCMonth() + 1, 1, 12, 0, 0));
+            if (explicitInvoiceCompetence) {
+              competenceDate = explicitInvoiceCompetence;
+            } else {
+              const day = trn.date.getUTCDate();
+              if (day >= 28) {
+                competenceDate = new Date(Date.UTC(trn.date.getUTCFullYear(), trn.date.getUTCMonth() + 1, 1, 12, 0, 0));
+              }
             }
           }
 
@@ -1872,6 +1898,17 @@ export async function importRoutes(app: FastifyInstance) {
           }
 
           if (existing) {
+            if (account.type === AccountType.CREDIT_CARD && !trn.isPayment && explicitInvoiceCompetence) {
+              const existingCompYm = existing.competenceDate ? existing.competenceDate.toISOString().slice(0, 7) : null;
+              const explicitCompYm = explicitInvoiceCompetence.toISOString().slice(0, 7);
+              if (existingCompYm !== explicitCompYm) {
+                await prisma.transaction.update({
+                  where: { id: existing.id },
+                  data: { competenceDate: explicitInvoiceCompetence },
+                });
+                existing.competenceDate = explicitInvoiceCompetence;
+              }
+            }
             consumedTxIds.add(existing.id);
             skipped++;
             continue;
@@ -1921,8 +1958,8 @@ export async function importRoutes(app: FastifyInstance) {
         let inserted = 0;
         let skipped = 0;
 
-        let invoiceCompetence: Date | null = null;
-        if (itauCardParsed.faturaTitle) {
+        let invoiceCompetence: Date | null = explicitInvoiceCompetence;
+        if (!invoiceCompetence && itauCardParsed.faturaTitle) {
           const monthsMap: Record<string, number> = {
             janeiro: 1, fevereiro: 2, março: 3, marco: 3, abril: 4, maio: 5, junho: 6,
             julho: 7, agosto: 8, setembro: 9, outubro: 10, novembro: 11, dezembro: 12
@@ -2172,6 +2209,17 @@ export async function importRoutes(app: FastifyInstance) {
           }
 
           if (existing) {
+            if (account.type === AccountType.CREDIT_CARD && type !== TransactionType.TRANSFER && explicitInvoiceCompetence) {
+              const existingCompYm = existing.competenceDate ? existing.competenceDate.toISOString().slice(0, 7) : null;
+              const explicitCompYm = explicitInvoiceCompetence.toISOString().slice(0, 7);
+              if (existingCompYm !== explicitCompYm) {
+                await prisma.transaction.update({
+                  where: { id: existing.id },
+                  data: { competenceDate: explicitInvoiceCompetence },
+                });
+                existing.competenceDate = explicitInvoiceCompetence;
+              }
+            }
             consumedTxIds.add(existing.id);
             skipped++;
             continue;
