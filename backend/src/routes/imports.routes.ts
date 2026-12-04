@@ -1797,6 +1797,9 @@ export async function importRoutes(app: FastifyInstance) {
           if (trn.isPayment) {
             type = TransactionType.TRANSFER;
             amount = Math.abs(trn.amount);
+          } else if (trn.isRefund) {
+            type = TransactionType.INCOME;
+            amount = Math.abs(trn.amount);
           } else {
             type = TransactionType.EXPENSE;
             amount = -Math.abs(trn.amount);
@@ -1871,7 +1874,7 @@ export async function importRoutes(app: FastifyInstance) {
               if (tDateStr !== trnDateStr) return false;
               if (Math.abs(Number(t.amount) - amount) >= 0.01) return false;
               const tCompYm = t.competenceDate ? t.competenceDate.toISOString().slice(0, 7) : null;
-              if (trnCompYm && tCompYm && trnCompYm !== tCompYm) return false;
+              if (!explicitInvoiceCompetence && trnCompYm && tCompYm && trnCompYm !== tCompYm) return false;
               if (trn.installmentNumber && t.installmentNumber && trn.installmentNumber !== t.installmentNumber) {
                 return false;
               }
@@ -2183,7 +2186,7 @@ export async function importRoutes(app: FastifyInstance) {
               if (tDateStr !== trnDateStr) return false;
               if (Math.abs(Number(t.amount) - amount) >= 0.01) return false;
               const tCompYm = t.competenceDate ? t.competenceDate.toISOString().slice(0, 7) : null;
-              if (trnCompYm && tCompYm && trnCompYm !== tCompYm) return false;
+              if (!explicitInvoiceCompetence && trnCompYm && tCompYm && trnCompYm !== tCompYm) return false;
               if (trn.installmentNumber && t.installmentNumber && trn.installmentNumber !== t.installmentNumber) {
                 return false;
               }

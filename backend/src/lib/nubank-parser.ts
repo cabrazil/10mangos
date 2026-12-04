@@ -4,6 +4,7 @@ export interface NubankTransaction {
   description: string;
   amount: number;
   isPayment: boolean;
+  isRefund?: boolean;
   installmentNumber?: number;
   installmentCount?: number;
 }
@@ -73,7 +74,8 @@ export function parseNubankCsv(bufferOrText: Buffer | string): NubankParseResult
 
     if (isNaN(dateObj.getTime())) continue;
 
-    const isPayment = description.toLowerCase().includes('pagamento') || amountVal < 0;
+    const isPayment = description.toLowerCase().includes('pagamento');
+    const isRefund = !isPayment && amountVal < 0;
 
     // Extrair parcelamento (ex: "Parcela 1/5")
     let installmentNumber: number | undefined;
@@ -90,6 +92,7 @@ export function parseNubankCsv(bufferOrText: Buffer | string): NubankParseResult
       description,
       amount: Math.abs(amountVal),
       isPayment,
+      isRefund,
       installmentNumber,
       installmentCount,
     });
